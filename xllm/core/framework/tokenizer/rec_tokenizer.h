@@ -30,9 +30,13 @@ limitations under the License.
 
 namespace xllm {
 
+class RecVocabDict;
+
 class RecTokenizer : public Tokenizer {
  public:
-  RecTokenizer(const std::string_view& dir_path, const TokenizerArgs& args);
+  RecTokenizer(const std::string_view& dir_path,
+               const TokenizerArgs& args,
+               std::shared_ptr<const RecVocabDict> vocab_dict = nullptr);
 
   virtual ~RecTokenizer() = default;
 
@@ -43,7 +47,7 @@ class RecTokenizer : public Tokenizer {
               std::vector<int64_t>* item_ids) const override;
 
   bool decode_item_infos(const Slice<int32_t>& token_ids,
-                         std::vector<RecItemInfo>* item_infos) const;
+                         std::vector<RecItemInfo>* item_infos) const override;
 
   size_t vocab_size() const override;
 
@@ -54,7 +58,7 @@ class RecTokenizer : public Tokenizer {
 
   std::string dir_path_;
 
-  std::string model_version_;
+  std::shared_ptr<const RecVocabDict> vocab_dict_;
 };
 
 }  // namespace xllm

@@ -20,7 +20,9 @@ limitations under the License.
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "runtime/llm_worker_impl.h"
@@ -79,9 +81,11 @@ class RecWorkerImpl : public LLMWorkerImpl {
       expert_load_data = std::move(other.expert_load_data);
     }
     std::unique_ptr<Stream> stream;
+    // Destruction runs in reverse: executors and models must finish before
+    // their ATB context, and the stream must remain valid through teardown.
+    std::unique_ptr<ModelContext> context;
     std::unique_ptr<CausalLM> model;
     std::unique_ptr<Executor> executor;
-    std::unique_ptr<ModelContext> context;
     std::unique_ptr<EplbExecutor> eplb_executor;
     torch::Tensor expert_load_data;
 
@@ -180,8 +184,14 @@ class RecWorkerImpl : public LLMWorkerImpl {
 
     void allocate_unshared_kv_caches();
 
+    void allocate_shared_kv_caches();
+
     void prepare_unshared_kv_caches_for_input(
         const ForwardInput& inputs,
+        OneRecXAttentionParams& onerec_params);
+
+    void prepare_shared_kv_caches_for_input(
+        int64_t shared_kv_tokens,
         OneRecXAttentionParams& onerec_params);
 
     void execute_cache_select(const torch::Tensor& out_token_index,
@@ -196,11 +206,19 @@ class RecWorkerImpl : public LLMWorkerImpl {
     std::unique_ptr<RecConstrainedDecoding> constrained_decoding_;
     std::unique_ptr<ThreadPool> filter_mask_threadpool_;
     RecConstraintDeviceTensors constraint_device_tensors_;
+    std::vector<torch::Tensor> cached_shared_k_caches_;
+    std::vector<torch::Tensor> cached_shared_v_caches_;
     std::vector<torch::Tensor> cached_unshared_k_caches_;
     std::vector<torch::Tensor> cached_unshared_v_caches_;
+    std::unordered_map<int64_t, torch::Tensor> cached_decode_token_ids_;
+    torch::Tensor cached_decode_selected_token_idxes_;
+    int64_t cached_decode_selected_token_count_ = 0;
     int32_t max_seqs_per_batch_ = 0;
+    int32_t max_tokens_per_batch_ = 0;
     int32_t beam_width_ = 1;
     int32_t max_decode_step_ = 0;
+    torch::Tensor beam_width_tensor_;
+    torch::Tensor current_round_tensor_;
   };
 
   class LlmRecWithMmDataWorkPipeline final : public RecWorkPipeline {
@@ -233,6 +251,7 @@ class RecWorkerImpl : public LLMWorkerImpl {
       torch::Tensor out_token_index;  // [num_seq, 1]
       torch::Tensor out_beam_count_prefix_sums;  // [num_seq, 1]
       torch::Tensor out_seqgroup;  // [batch_size, beam_width, total_rounds]
+      torch::Tensor token_step_logprobs;
     };
 
     // Prepare beam search tensors
@@ -386,6 +405,9 @@ class RecWorkerImpl : public LLMWorkerImpl {
   std::vector<std::unique_ptr<RecWorkPipeline>> work_pipelines_;
 
   RecModelKind rec_model_kind_ = RecModelKind::kNone;
+  RecPipelineType pipeline_type_ = RecPipelineType::kLlmRecDefault;
+  std::mutex onerec_xattention_prepare_mutex_;
+  std::mutex onerec_xattention_model_forward_mutex_;
 
   std::unique_ptr<ThreadPool> step_threadpool_;
 
